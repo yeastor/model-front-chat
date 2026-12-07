@@ -1,5 +1,6 @@
 export interface ChatMessage {
     isQuestion?: boolean;
+    isFinalAnswer?: boolean;
     id: string;
     content: string;
     sender: 'user' | 'ai';
@@ -47,7 +48,7 @@ export interface ChatRequest {
 export interface ConversationEnvelope { sessionId: string; revision: number; }
 export interface ChatResponse {
     conversation?: ConversationEnvelope;
-    presentation?: { kind: 'full' | 'continuation' | 'clarification' | 'notice'; responseId: string; answerFingerprint?: string; referencesResponseId?: string };
+    presentation?: { kind: 'full' | 'continuation' | 'clarification' | 'notice'; responseId: string; answerFingerprint?: string; referencesResponseId?: string; urgentPriority?: boolean; finalAnswer?: boolean };
     turn?: { turnId: string; revision: number; replayed: boolean; messageId: string };
     guided?: GuidedState;
     status?: string;

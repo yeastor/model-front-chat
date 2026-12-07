@@ -42,6 +42,10 @@ export class ChatListService {
         this.canCreateChatSubject.next(true);
     }
 
+    public isOnlyChat(chatId: string): boolean {
+        return this.chats.length === 1 && this.chats[0].id === chatId;
+    }
+
     public notifyShell(): void {
         if (window.parent !== window) {
             window.parent.postMessage({type: 'aizaschita:chats-changed'}, window.location.origin);

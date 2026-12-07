@@ -4,6 +4,7 @@ import {firstValueFrom, Observable, map, retry} from 'rxjs';
 import {environment} from '../../../../environments/environment';
 import {ChatListResponse, ChatResponse, GuidedState, MessageListResponse, StartResponse} from '../models/chat.model';
 import { ChatExport } from './chat-pdf.service';
+import { normalizeLawLinks } from './law-link-presentation';
 
 @Injectable({
     providedIn: 'root'
@@ -28,6 +29,11 @@ export class ChatService {
     public getTopicContext(categoryId: string, stageId: string): Observable<{ chat: { placeholder: string }; entry: { subcategory: { chips: { label: string; variant_id: string }[] } | null } }> {
         const params = new URLSearchParams({ category_id: categoryId, stage_id: stageId });
         return this.http.get<{ chat: { placeholder: string }; entry: { subcategory: { chips: { label: string; variant_id: string }[] } | null } }>('/api/chat-context/launch?' + params);
+    }
+
+    public getAccountId(): Observable<number | string | undefined> {
+        return this.http.get<{ user?: { id?: number | string } }>('/api/auth/me')
+            .pipe(map(response => response.user?.id));
     }
 
     public getList(): Observable<ChatListResponse> {
@@ -58,7 +64,8 @@ export class ChatService {
         return response;
     }
 
-    formatContent(content: string): string {
+    formatContent(content: string, assistant = false): string {
+        if (assistant) content = normalizeLawLinks(content);
         const linkPlaceholders: string[] = [];
         const structured = /<(?:section|article|h[1-6]|p|ol|ul|li|details)\b/i.test(content);
         const blockPlaceholders: string[] = [];

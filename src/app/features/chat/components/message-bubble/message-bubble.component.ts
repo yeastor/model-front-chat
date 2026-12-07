@@ -1,6 +1,5 @@
 import { Component, Input, OnChanges } from '@angular/core';
 import { ChatMessage } from '../../models/chat.model';
-import { TypingIndicatorComponent } from '../typing-indicator/typing-indicator.component';
 import { AnswerIconComponent } from '../answer-icon/answer-icon.component';
 import { AnswerSection, presentAnswer } from './answer-presentation';
 
@@ -45,11 +44,11 @@ import { AnswerSection, presentAnswer } from './answer-presentation';
                     <div class="message-content" [innerHTML]="displayContent"></div>
                 }
             } @else {
-                <app-typing-indicator></app-typing-indicator>
+                <div class="message-content reply-preview" aria-hidden="true">{{ displayContent }}<span class="reply-caret"></span></div>
             }
         </div>
     `,
-    imports: [TypingIndicatorComponent, AnswerIconComponent],
+    imports: [AnswerIconComponent],
     styleUrls: ['./message-bubble.component.scss']
 })
 export class MessageBubbleComponent implements OnChanges {
@@ -59,7 +58,7 @@ export class MessageBubbleComponent implements OnChanges {
     answerSections: AnswerSection[] = [];
 
     ngOnChanges(): void {
-        this.answerSections = this.message?.sender === 'ai' && !this.message.isQuestion
+        this.answerSections = !this.isTyping && this.message?.sender === 'ai' && !this.message.isQuestion
             ? presentAnswer(this.displayContent) : [];
     }
 

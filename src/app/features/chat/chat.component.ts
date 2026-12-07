@@ -1,5 +1,5 @@
 import {AfterViewChecked, ChangeDetectorRef, Component, ElementRef, OnDestroy, OnInit, ViewChild} from '@angular/core';
-import {firstValueFrom, Subscription} from 'rxjs';
+import {firstValueFrom, Subscription, timeout} from 'rxjs';
 import {LocalStorageService} from '../../core/services/local-storage.service';
 import {ChatService} from './services/chat.service';
 import {ChatListService} from './services/chat-list.service';
@@ -12,6 +12,7 @@ import { ChatPdfService } from './services/chat-pdf.service';
 import { A11yModule } from '@angular/cdk/a11y';
 import { FormsModule } from '@angular/forms';
 import {guidedLaunch, resumedGuidedMessages, savedGuidedText} from './services/guided-launch';
+import {openChatIntroDialog} from './components/chat-intro-dialog';
 
 @Component({
     selector: 'app-chat',
@@ -28,10 +29,12 @@ import {guidedLaunch, resumedGuidedMessages, savedGuidedText} from './services/g
 })
 export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
     @ViewChild('messagesContainer') private messagesContainer!: ElementRef;
+    @ViewChild(ChatInputComponent) private chatInput?: ChatInputComponent;
     private existingChatId: string = '';
     private failedTurn?: {id: string; text: string; display: string; variantId?: string; categoryId?: string; guided?: GuidedState};
     private initialMessageTurnId?: string;
-    private typingIntervals = new Set<ReturnType<typeof setInterval>>();
+    private replyTimer?: ReturnType<typeof setInterval>;
+    replyPreview?: ChatMessage;
     private loadToken = 0;
     private launchParams = new URLSearchParams(window.location.search);
 
@@ -56,6 +59,8 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
     historyReady = false;
     historyError = false;
     sendError = false;
+    creatingSituation = false;
+    newSituationError = '';
     articleGuidedQuestion = false;
     exportBusy = false;
     exportError = '';
@@ -65,6 +70,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
     feedbackLoading = false;
     feedbackError = '';
     shareOpen = false;
+    private chatIntroDialog?: HTMLDialogElement;
     shareSupported = false;
     preparedPdf?: File;
     private subscriptions = new Subscription();
@@ -127,21 +133,25 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
         clearInterval(this.topicReadyTimer);
         window.removeEventListener('message', this.onTopicIntro);
         ++this.loadToken;
+        this.removeChatIntro();
         this.preparedPdf = undefined;
         this.subscriptions.unsubscribe();
-        this.typingIntervals.forEach((intervalId) => clearInterval(intervalId));
-        this.typingIntervals.clear();
+        this.clearReplyPreview();
     }
 
     private async loadChatMessages(chatId: string): Promise<void> {
         const token = ++this.loadToken;
 
+        this.clearReplyPreview();
         this.existingChatId = chatId;
+        this.removeChatIntro();
         this.messages = [];
         this.isLoading = true;
         this.historyReady = false;
         this.historyError = false;
         this.sendError = false;
+        this.creatingSituation = false;
+        this.newSituationError = '';
         this.articleGuidedQuestion = false;
         this.pendingScroll = 'bottom';
         this.preparedPdf = undefined;
@@ -161,7 +171,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
             this.historyReady = true;
 
             messageList.message.forEach((message) => {
-                const content = this.chatService.formatContent(message.direction === 1 ? message.text : savedGuidedText(message.text));
+                const content = this.chatService.formatContent(message.direction === 1 ? message.text : savedGuidedText(message.text), message.direction !== 1);
                 this.addMessage({
                     id: message.id + (message.direction === 1 ? ':user' : ':ai'),
                     content,
@@ -183,7 +193,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
                     this.localStorageService.setGuidedState(chatId, response.guided);
                     this.localStorageService.replaceCategoryId(response.answer?.category?.id);
                     this.articleGuidedQuestion = !!response.guided?.entryVariantId && response.status === 'question';
-                    const restored = this.mapResponseToMessages(response).map((message) => ({...message, content: this.chatService.formatContent(message.content), areViewsVisible: true}));
+                    const restored = this.mapResponseToMessages(response).map((message) => ({...message, content: this.chatService.formatContent(message.content, true), areViewsVisible: true}));
                     for (const message of resumedGuidedMessages(this.messages, restored)) this.addMessage(message);
                 } catch {
                     // A stale graph or a temporarily unavailable runtime must not hide saved history.
@@ -193,6 +203,11 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
                     }
                 }
             }
+
+            if (!messageList.message.length && this.chatListService.isOnlyChat(chatId)) {
+                await this.showChatIntro(chatId, token);
+            }
+            if (token !== this.loadToken) return;
 
             this.cdr.detectChanges();
             this.pendingScroll = this.topicMode && !this.topicStartedNotified
@@ -211,6 +226,41 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
             this.launchParams.delete('message');
             // A reload during the first request must replay the same turn.
             this.initialMessageTurnId = chatId;
+            if (this.chatIntroDialog) {
+                this.launchParams.set('message', initialMessage);
+            } else {
+                this.onSendMessage(initialMessage);
+            }
+        }
+    }
+
+    private async showChatIntro(chatId: string, token: number): Promise<void> {
+        try {
+            const accountId = await firstValueFrom(this.chatService.getAccountId().pipe(timeout(1500)));
+            if (token === this.loadToken && accountId && this.chatListService.isOnlyChat(chatId)) {
+                if (this.localStorageService.markChatIntroShown(accountId)) {
+                    this.chatIntroDialog = openChatIntroDialog(() => {
+                        if (token === this.loadToken) this.closeChatIntro();
+                    });
+                }
+            }
+        } catch {
+            // The chat remains available when onboarding cannot identify the account.
+        }
+    }
+
+    private removeChatIntro(): void {
+        this.chatIntroDialog?.remove();
+        this.chatIntroDialog = undefined;
+    }
+
+    private closeChatIntro(): void {
+        this.removeChatIntro();
+        this.cdr.detectChanges();
+        this.chatInput?.messageInput?.nativeElement.focus();
+        const initialMessage = this.launchParams.get('message')?.trim();
+        if (this.initialMessageTurnId && initialMessage) {
+            this.launchParams.delete('message');
             this.onSendMessage(initialMessage);
         }
     }
@@ -237,6 +287,35 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
 
     retryHistory(): void {
         if (!this.isLoading && this.existingChatId) void this.loadChatMessages(this.existingChatId);
+    }
+
+    async startNewSituation(): Promise<void> {
+        if (this.isLoading || this.creatingSituation || !this.messages.at(-1)?.isFinalAnswer) return;
+        const token = this.loadToken;
+        this.creatingSituation = true;
+        this.newSituationError = '';
+        try {
+            const chatId = await this.chatService.startChat();
+            if (token !== this.loadToken) return;
+            // The site's chat page owns the sidebar and must select the newly created chat.
+            const params = new URLSearchParams({chat_id: chatId});
+            try {
+                if (window.parent !== window && window.parent.location.origin === window.location.origin) {
+                    window.parent.location.assign('/chat?' + params);
+                    return;
+                }
+            } catch {
+                // Standalone and externally embedded clients can select it in their own frame.
+            }
+            window.location.assign(window.location.pathname + '?' + params);
+        } catch (error) {
+            if (token !== this.loadToken) return;
+            this.creatingSituation = false;
+            this.newSituationError = (error as {status?: number})?.status === 429
+                ? 'Достигнут лимит чатов. Освободите место, чтобы начать новый.'
+                : 'Не удалось открыть новый чат. Попробуйте ещё раз.';
+            this.cdr.detectChanges();
+        }
     }
 
     get hasAssistantAnswer(): boolean {
@@ -315,7 +394,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
             try {
                 const data=await this.chatService.exportChat(this.existingChatId);
                 if(token!==this.loadToken || this.feedbackView!==view) return;
-                this.feedbackText=data.message.map(m => (m.direction===1 ? 'Вы: ' : 'АЙзащита: ')+this.feedbackPreviewText(m.text)).join('\n\n');
+                this.feedbackText=data.message.map(m => (m.direction===1 ? 'Вы: ' : 'АЙзащита: ')+this.feedbackPreviewText(m.text, m.direction !== 1)).join('\n\n');
             } catch {
                 if(token===this.loadToken && this.feedbackView===view) this.feedbackError='Не удалось загрузить переписку. Закройте окно и попробуйте ещё раз.';
             } finally { if(token===this.loadToken) {this.feedbackLoading=false;this.cdr.detectChanges();} }
@@ -324,8 +403,8 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
         this.sendChatMessage(view.question, view.guided ? view.question : view.id, view.variantId, view.categoryId, view.guided);
     }
 
-    private feedbackPreviewText(text: string): string {
-        const doc = new DOMParser().parseFromString(this.chatService.formatContent(text), 'text/html');
+    private feedbackPreviewText(text: string, assistant: boolean): string {
+        const doc = new DOMParser().parseFromString(this.chatService.formatContent(text, assistant), 'text/html');
         doc.querySelectorAll('br').forEach(node => node.replaceWith('\n'));
         doc.querySelectorAll('a').forEach(link => link.replaceWith(`${link.textContent} (${link.getAttribute('href') || ''})`));
         return doc.body.textContent || '';
@@ -342,7 +421,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
     }
 
     private async sendChatMessage(chatMessageView: string, sendToBackMessage: string, variantId?: string, categoryId?: string, guided?: GuidedState): Promise<void> {
-        if (!chatMessageView || this.isLoading || !this.historyReady) {
+        if (!chatMessageView || this.isLoading || this.creatingSituation || !this.historyReady || this.chatIntroDialog) {
             return;
         }
         if (!this.existingChatId) {
@@ -367,6 +446,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
         const resolvedCategoryId = categoryId || (this.topicMode ? this.launchParams.get('category_id') : undefined) || undefined;
 
         this.sendError = false;
+        this.newSituationError = '';
         this.pendingScroll = 'bottom';
 
         const userMessage: ChatMessage = {
@@ -382,18 +462,6 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
 
         if (!this.messages.some(m => m.id === userMessage.id)) this.messages.push(userMessage);
 
-        const typingMessage: ChatMessage = {
-            id: this.generateId(),
-            content: '',
-            sender: 'ai',
-            timestamp: new Date(),
-            isTyping: true,
-            displayContent: '',
-            views: [],
-            areViewsVisible: false
-        };
-        this.messages.push(typingMessage);
-
         this.isLoading = true;
 
         // Only explicit NEXT controls use guided. Free text starts a normal conversation turn.
@@ -401,39 +469,34 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
             ? this.chatService.sendMessage(this.existingChatId, sendToBackMessage, variantId, resolvedCategoryId, this.messages.filter(m => m.sender === 'user').length === 1 && this.topicMode ? this.launchParams.get('stage_id') || undefined : undefined, this.localStorageService.getGuidedState(this.existingChatId), turnId)
             : this.chatService.sendGuided(this.existingChatId, sendToBackMessage, guided, false, resolvedCategoryId, undefined, turnId);
         const subscription = request.subscribe({
-            next: async (response) => {
-                this.failedTurn = undefined;
+            next: (response) => {
                 this.chatListService.notifyShell();
                 void this.chatListService.refresh().catch(() => {});
                 if (token !== this.loadToken) return;
+                this.failedTurn = undefined;
                 this.localStorageService.setGuidedState(this.existingChatId, response.guided);
                 this.localStorageService.replaceCategoryId(response.answer?.category?.id);
-                this.messages.pop();
                 for (const message of this.messages) message.areViewsVisible = false;
                 this.articleGuidedQuestion = !!response.guided?.entryVariantId && response.status === 'question';
 
-                this.isLoading = false;
-                this.cdr.detectChanges();
-
-                const aiMessages = this.mapResponseToMessages(response);
-
-                if (aiMessages.length === 0) {
+                const replies = this.mapResponseToMessages(response).map(message => ({
+                    ...message,
+                    content: this.chatService.formatContent(message.content, true),
+                    areViewsVisible: true
+                }));
+                if (!replies.length) {
+                    this.isLoading = false;
                     this.addErrorMessage();
                     return;
                 }
 
-                for (const aiMessage of aiMessages) {
-                    if (token !== this.loadToken) return;
-                    this.addMessage({...aiMessage, content: this.chatService.formatContent(aiMessage.content), areViewsVisible: true});
-                }
-                this.pendingScroll = aiMessages[0].id;
-                this.cdr.detectChanges();
+                this.showReply(replies, response.presentation?.urgentPriority === true);
             },
             error: (error) => {
                 this.chatListService.notifyShell();
                 if (token !== this.loadToken) return;
                 console.error('Error sending message:', error);
-                this.messages.pop();
+                this.clearReplyPreview();
                 this.isLoading = false;
                 this.addErrorMessage();
                 if (error.status === 409) { this.failedTurn = undefined; void this.loadChatMessages(this.existingChatId); }
@@ -441,6 +504,58 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
         });
 
         this.subscriptions.add(subscription);
+    }
+
+    private clearReplyPreview(): void {
+        clearInterval(this.replyTimer);
+        this.replyTimer = undefined;
+        this.replyPreview = undefined;
+    }
+
+    private showReply(messages: ChatMessage[], urgent: boolean): void {
+        const first = messages[0];
+        const finish = () => {
+            this.clearReplyPreview();
+            messages.forEach(message => this.addMessage(message));
+            this.isLoading = false;
+            this.pendingScroll = first.id;
+            this.cdr.detectChanges();
+        };
+
+        if (urgent || document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            finish();
+            return;
+        }
+
+        // Preview a few words at a time. The final answer uses the ordinary
+        // renderer so links, sections and controls are inserted as a whole.
+        const opening = first.content.split(/(?:<br\s*\/?>\s*){2,}/i, 1)[0];
+        const preview = new DOMParser().parseFromString(opening, 'text/html').body;
+        const words = (preview.firstElementChild?.matches('section, p, ul, ol, h1, h2, h3')
+            ? (preview.querySelector('p, li, h1, h2, h3') ?? preview.firstElementChild).textContent
+            : preview.textContent)?.trim().split(/\s+/u).slice(0, 24) ?? [];
+        if (words.length < 3) {
+            finish();
+            return;
+        }
+
+        const started = performance.now();
+        const duration = Math.min(640, 240 + words.length * 18);
+        const step = Math.ceil(words.length / 7);
+        const message = {...first, isTyping: true, displayContent: words.slice(0, step).join(' ')};
+        this.replyPreview = message;
+        this.pendingScroll = 'bottom';
+        this.replyTimer = setInterval(() => {
+            const elapsed = performance.now() - started;
+            if (elapsed >= duration || document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                finish();
+                return;
+            }
+            const visible = Math.min(words.length, step + Math.floor(elapsed / duration * words.length));
+            message.displayContent = words.slice(0, visible).join(' ');
+            this.cdr.detectChanges();
+        }, 60);
+        this.cdr.detectChanges();
     }
 
     private mapResponseToMessages(response: ChatResponse): ChatMessage[] {
@@ -499,6 +614,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
             }
         }
 
+        res[res.length - 1].isFinalAnswer = response.presentation?.finalAnswer === true;
         return res;
     }
 

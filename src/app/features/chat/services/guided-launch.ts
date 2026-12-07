@@ -37,6 +37,7 @@ export function resumedGuidedMessages(history: ChatMessage[], response: ChatMess
     if (last?.sender === 'ai' && first && (last.id === first.id || last.content === first.content)) {
         last.content = first.content; last.displayContent = first.content;
         last.views = first.views; last.areViewsVisible = true; last.isQuestion = first.isQuestion;
+        last.isFinalAnswer = first.isFinalAnswer;
         return response.slice(1);
     }
     return response;

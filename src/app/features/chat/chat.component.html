@@ -20,7 +20,7 @@
             </section>
         }
         <ng-container>
-            @for (message of messages; track message.id) {
+            @for (message of messages; track message.id; let last = $last) {
                 @if (!message.views?.length || message.areViewsVisible || message.content.trim()) {
                 <div
                         class="chat-message-group"
@@ -44,13 +44,23 @@
                                 (badgeClick)="onViewClick($event)"
                         ></app-message-badges>
                     }
+                    @if (last && message.isFinalAnswer && !isLoading) {
+                        <button type="button" class="chat-new-situation" [disabled]="creatingSituation"
+                                (click)="startNewSituation()">Разобрать новую ситуацию</button>
+                        @if (newSituationError) { <p class="chat-error" role="alert">{{ newSituationError }}</p> }
+                    }
                 </div>
                 }
             }
         </ng-container>
 
+        @if (replyPreview; as preview) {
+            <app-message-bubble class="chat-message-group chat-message-group--ai"
+                    [message]="preview" [isTyping]="true" [displayContent]="preview.displayContent"></app-message-bubble>
+        }
         @if (isLoading) {
-            <app-loading-spinner [label]="historyReady ? 'АЙзащита готовит ответ…' : 'Загружаем историю…'"></app-loading-spinner>
+            <app-loading-spinner [class.chat-loading--hidden]="replyPreview"
+                    [label]="historyReady ? 'АЙзащита готовит ответ…' : 'Загружаем историю…'"></app-loading-spinner>
         }
     </div>
 
@@ -73,7 +83,7 @@
         @if (sendError) { <button type="button" (click)="retryTurn()" [disabled]="isLoading">Повторить отправку</button> }
         <app-chat-input
                 (sendMessage)="onSendMessage($event)"
-                [disabled]="isLoading || !historyReady"
+                [disabled]="isLoading || creatingSituation || !historyReady"
                 [guidedQuestion]="articleGuidedQuestion"
                 [placeholder]="topicPlaceholder"
                 [chips]="topicMode && messages.length === 0 ? topicChips : []"

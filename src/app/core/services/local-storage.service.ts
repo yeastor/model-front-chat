@@ -17,6 +17,18 @@ export class LocalStorageService {
         if (state) localStorage.setItem('guided:' + chatId, JSON.stringify(state));
         else localStorage.removeItem('guided:' + chatId);
     }
+    public markChatIntroShown(accountId: number | string): boolean {
+        const key = 'chat-intro-shown:' + accountId;
+        try {
+            if (localStorage.getItem(key)) return false;
+            localStorage.setItem(key, '1');
+            return true;
+        } catch {
+            // A browser that blocks storage cannot remember a one-time notice.
+            return false;
+        }
+    }
+
     private chatIdKey = 'chatId';
     private categoryIdKey = 'categoryId';
 
