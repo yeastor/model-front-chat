@@ -42,9 +42,11 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
     topicIntro?: { title: string; description: string; contentHtml: string };
     private topicDraft?: ChatViewDto;
     private topicStartedNotified = false;
+    private topicReadyTimer?: ReturnType<typeof setInterval>;
     private onTopicIntro = (event: MessageEvent): void => {
         if (!this.topicMode || event.origin !== window.location.origin || event.source !== window.parent || event.data?.type !== 'aizaschita:topic-intro') return;
         if (typeof event.data.title !== 'string' || typeof event.data.description !== 'string' || typeof event.data.contentHtml !== 'string') return;
+        clearInterval(this.topicReadyTimer);
         this.topicIntro = { title: event.data.title, description: event.data.description, contentHtml: event.data.contentHtml };
         this.cdr.detectChanges();
     };
@@ -80,7 +82,12 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
         this.localStorageService.flushCategoryId();
         if (this.topicMode) {
             window.addEventListener('message', this.onTopicIntro);
-            window.parent.postMessage({ type: 'aizaschita:topic-ready' }, window.location.origin);
+            if (window.parent !== window) {
+                const requestIntro = () => window.parent.postMessage({ type: 'aizaschita:topic-ready' }, window.location.origin);
+                requestIntro();
+                // The iframe can mount before the parent installs its message listener.
+                this.topicReadyTimer = setInterval(requestIntro, 500);
+            }
             void this.loadTopicContext();
         }
 
@@ -117,6 +124,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
 
     ngOnDestroy(): void {
         this.topicDestroyed = true;
+        clearInterval(this.topicReadyTimer);
         window.removeEventListener('message', this.onTopicIntro);
         ++this.loadToken;
         this.preparedPdf = undefined;
@@ -187,7 +195,9 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
             }
 
             this.cdr.detectChanges();
-            this.pendingScroll = [...this.messages].reverse().find(message => message.sender === 'ai' && message.content)?.id || 'bottom';
+            this.pendingScroll = this.topicMode && !this.topicStartedNotified
+                ? 'top'
+                : [...this.messages].reverse().find(message => message.sender === 'ai' && message.content)?.id || 'bottom';
         } catch {
             if (token === this.loadToken) this.historyError = true;
         } finally {
@@ -208,14 +218,19 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
     private pendingScroll: string | null = null;
 
     ngAfterViewChecked(): void {
-        if (this.topicMode && this.hasAssistantAnswer && !this.topicStartedNotified) {
+        if (this.topicMode && this.topicIntro && this.hasTopicReply && !this.topicStartedNotified) {
             this.topicStartedNotified = true;
             window.parent.postMessage({ type: 'aizaschita:topic-chat-started', id: this.existingChatId }, window.location.origin);
+            this.pendingScroll = 'top';
         }
         const target = this.pendingScroll;
         if (!target || !this.messagesContainer) return;
         this.pendingScroll = null;
         const container = this.messagesContainer.nativeElement as HTMLElement;
+        if (target === 'top') {
+            container.scrollTop = 0;
+            return;
+        }
         const message = target === 'bottom' ? null : container.querySelector<HTMLElement>('[data-message-id="' + target + '"]');
         container.scrollTop = message ? message.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop : container.scrollHeight;
     }
@@ -227,6 +242,11 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
     get hasAssistantAnswer(): boolean {
         return this.historyReady && this.messages.some(message =>
             message.sender === 'ai' && !message.isTyping && !message.isQuestion && !!message.content.trim());
+    }
+
+    get hasTopicReply(): boolean {
+        return this.historyReady && this.messages.some(message => message.sender === 'ai' && !message.isTyping &&
+            (!!message.content.trim() || (message.areViewsVisible && !!message.views?.length)));
     }
 
     async exportPdf(share = false): Promise<void> {

@@ -1,6 +1,6 @@
 <div class="chat-container" [class.chat-container--empty-topic]="topicMode && messages.length === 0">
     <div class="chat-messages" #messagesContainer tabindex="0" role="log" aria-label="История диалога" aria-live="off">
-        @if (topicMode && hasAssistantAnswer && topicIntro) {
+        @if (topicMode && hasTopicReply && topicIntro) {
             <header class="topic-chat-intro">
                 <h1>{{ topicIntro.title }}</h1>
                 @if (topicIntro.description) { <p>{{ topicIntro.description }}</p> }
